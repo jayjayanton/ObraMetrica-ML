@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+*.dwg
+*.dxf
+*.pdf
+data/
+models/
+runs/
+*.pt
+*.npz
+*.sqlite*
+*.zip
