@@ -1,0 +1,16 @@
+# ObraMétrica public measurement preview
+
+The original static estimator remains separate. Deploy this workspace as an isolated free Render service from the **private** ML repository's `deploy-review` branch, with the frozen checkpoint provisioned only in that private branch. Do not push the checkpoint, customer drawings, project JSONs, visualizations or private evaluation rows into the public application repo. The source-only main branch keeps the scripts and tests. `render-build.sh` installs pinned CPU dependencies, verifies the checkpoint hash, exports the original model to ONNX, checks prediction parity and removes the training runtime. There is no training in deployment.
+
+- Build: `bash review_pilot/render-build.sh`
+- Start: `cd review_pilot && test -s best_geometry.onnx && exec uvicorn web_server:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --limit-concurrency 8`
+- Environment: `OBRA_PUBLIC=1`, `PYTHON_VERSION=3.11.11`, `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`.
+- Health: `/api/health`; do not route traffic until ready. The service needs a free-plan memory/cold-start check in the hosted environment.
+
+The public preview is experimental, single modelspace DXF (ASCII or binary), max 8 MiB, serialized short-lived workers, request and time limits, no permanent uploads or project database, same-origin requests and no public model-file route. Files are deleted after request processing; infrastructure limits and logs may apply. Do not upload confidential drawings, and do not claim certification or general production security. Resource limits are initial safeguards, not comprehensive authentication or abuse protection. The separate PredioAI API is not modified. DWG conversion, PDF/image recognition, independent validation and production access control remain future work.
+
+## Material takeoff
+
+Select and approve a room after confirming the scale. Floor areas exclude polygon holes. For wall finishes the user must provide an applicable wall-face length, actual finish height and confirmed deductions; the perimeter is a suggestion only. Paint adds coats and declared product coverage. Skirting uses applicable length and confirmed excluded gaps. Waste defaults to 10% but is editable. Package coverage and material prices per unit are optional. Package rounding is per item, not shared purchasing across rooms; labor, tax and supplier prices are excluded. The estimate list is session-local; export the CSV before leaving. Room geometry changes or revoked review invalidate affected entries. Saved review JSON preserves geometry, not the material list. No automatic wall heights/opening deductions are inferred.
+
+`node tests/test_quantities.js` tests quantity arithmetic, holes, approval gates and mandatory measurements. `python -m unittest discover -s tests -p 'test_*.py'` runs geometry and HTTP guards with development dependencies; the private real-plan test is skipped without an explicit `REAL_PROJECT` local file. The ONNX build check compares both output heads to the exact PyTorch checkpoint before a public server can start. The local API and browser quantity workflow have been tested with an authorized drawing, but hosted performance and other drafting conventions require further validation.

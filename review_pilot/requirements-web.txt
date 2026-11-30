@@ -1,0 +1,10 @@
+fastapi==0.115.12
+uvicorn==0.34.2
+python-multipart==0.0.22
+ezdxf==1.4.2
+shapely==2.1.1
+numpy==1.26.4
+scipy==1.13.1
+rasterio==1.4.3
+affine==2.4.0
+onnxruntime==1.21.1

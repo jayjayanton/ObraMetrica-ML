@@ -2,13 +2,17 @@
 import json, tempfile
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from engine import analyze, ROLES
 from editor import apply_edit
 ROOT=Path(__file__).resolve().parent
 app=FastAPI(title='ObraMétrica | Review pilot')
 @app.get('/',response_class=HTMLResponse)
 def index():return (ROOT/'static'/'index.html').read_text(encoding='utf-8')
+@app.get('/quantity.js')
+def quantity_js():return FileResponse(ROOT/'quantity.js',media_type='application/javascript')
+@app.get('/quantities-ui.js')
+def quantities_js():return FileResponse(ROOT/'quantities-ui.js',media_type='application/javascript')
 @app.get('/api/roles')
 def roles():return {'roles':ROLES}
 @app.post('/api/analyze')

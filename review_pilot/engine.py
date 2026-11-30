@@ -14,7 +14,7 @@ from shapely.geometry import Polygon, Point, LineString, mapping, shape, box
 from shapely.ops import unary_union, polygonize, split
 from shapely.affinity import rotate, translate
 from obraml.schema import polygons
-from hybrid_pilot import predict, UNITS
+from web_inference import predict, UNITS
 
 MIN_AREA=.5
 MAX_ENTITIES=25000
