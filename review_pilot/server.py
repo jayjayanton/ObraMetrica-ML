@@ -13,6 +13,18 @@ def index():return (ROOT/'static'/'index.html').read_text(encoding='utf-8')
 def quantity_js():return FileResponse(ROOT/'quantity.js',media_type='application/javascript')
 @app.get('/quantities-ui.js')
 def quantities_js():return FileResponse(ROOT/'quantities-ui.js',media_type='application/javascript')
+@app.get('/suppliers.js')
+def suppliers_js():return FileResponse(ROOT/'suppliers.js',media_type='application/javascript')
+@app.get('/suppliers-ui.js')
+def suppliers_ui():return FileResponse(ROOT/'suppliers-ui.js',media_type='application/javascript')
+@app.get('/suppliers.css')
+def suppliers_css():return FileResponse(ROOT/'suppliers.css',media_type='text/css')
+@app.get('/api/materials/search')
+def materials_search(material:str='porcelain',finish:str='any',min_price_m2:float=0,max_price_m2:float=30):
+    from supplier_feed import search,FeedUnavailable
+    try:return search(material,finish,min_price_m2,max_price_m2)
+    except ValueError:raise HTTPException(400,'Invalid material or price filters.')
+    except FeedUnavailable:raise HTTPException(503,'Authorized supplier catalog is unavailable.')
 @app.get('/api/roles')
 def roles():return {'roles':ROLES}
 @app.post('/api/analyze')
