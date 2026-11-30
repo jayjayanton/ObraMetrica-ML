@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict');const L=require('../product-link.js');
+const url='https://supplier.example/products/tile?variant=one';
+assert.equal(L.canonical(url+'#description'),url);
+assert.throws(()=>L.canonical('javascript:alert(1)'));assert.throws(()=>L.canonical('https://user:pass@supplier.example/products/tile'));
+const o={url,supplier:'Test',sku:'A',name:'Test tile',price:17.6,price_unit:'box',coverage_m2:1.44,material:'porcelain',finish:'marble'};
+assert.equal(L.matching([o],url),o);assert.equal(L.matching([o],url.replace('one','two')),null);assert.equal(L.matching([o,{...o,price:20}],url),null);
+const draft=L.productFacts('Producto: Porcelanato blanco\nSKU: T-1\nMaterial: Porcelanato\nAcabado: Aspecto mármol\nPrecio por caja: USD 17,60\nCobertura por caja: 1,44 m²');
+assert.equal(draft.price,17.6);assert.equal(draft.price_unit,'box');assert.equal(draft.coverage_m2,1.44);assert.equal(draft.material,'porcelain');assert.equal(draft.finish,'marble');
+assert.equal(L.textFacts('Precio: USD 18').price_unit,undefined);assert.equal(L.textFacts('Precio por caja: USD 18\nPrecio por caja: USD 21').price,undefined);assert.equal(L.textFacts('Precio por caja: EUR 18').price,undefined);
+const p={'@type':'Product',name:'Synthetic tile',sku:'T',offers:{'@type':'Offer',price:17.6,priceCurrency:'USD',unitText:'box'},additionalProperty:[{name:'Coverage per box',value:'1.44 m²'}]};
+assert.equal(L.productFacts(JSON.stringify(p)).price,17.6);assert.equal(L.productFacts(JSON.stringify(p)).price_unit,'box');assert.equal(L.productFacts(JSON.stringify(p)).coverage_m2,1.44);assert.equal(L.productFacts(JSON.stringify({...p,offers:{...p.offers,priceCurrency:'EUR'}})).price,undefined);assert.deepEqual(L.productFacts(JSON.stringify([p,p])),{});console.log('19 product-link assertions passed');

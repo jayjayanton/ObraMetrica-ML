@@ -19,6 +19,19 @@ def suppliers_js():return FileResponse(ROOT/'suppliers.js',media_type='applicati
 def suppliers_ui():return FileResponse(ROOT/'suppliers-ui.js',media_type='application/javascript')
 @app.get('/suppliers.css')
 def suppliers_css():return FileResponse(ROOT/'suppliers.css',media_type='text/css')
+@app.get('/product-link.js')
+def product_link_js():return FileResponse(ROOT/'product-link.js',media_type='application/javascript')
+@app.post('/api/materials/import')
+async def materials_import(req:Request):
+    from product_import import import_url
+    from starlette.concurrency import run_in_threadpool
+    try:
+        body=await req.body()
+        if len(body)>4096:raise HTTPException(413,'Product URL too long.')
+        x=json.loads(body)
+        if not isinstance(x,dict) or set(x)!={'url'}:raise ValueError()
+        return await run_in_threadpool(import_url,x['url'])
+    except (ValueError,TypeError,KeyError):raise HTTPException(400,'Invalid product URL.')
 @app.get('/api/materials/search')
 def materials_search(material:str='porcelain',finish:str='any',min_price_m2:float=0,max_price_m2:float=30):
     from supplier_feed import search,FeedUnavailable
