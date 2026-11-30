@@ -20,7 +20,8 @@ base=UNet(2,ck['base']);base.load_state_dict(ck['state']);base.eval();torch.set_
 class StableGroupNorm(nn.Module):
     """Same trained affine parameters and biased variance as PyTorch GroupNorm.
     Export centered reductions explicitly instead of delegating normalization to an
-    ONNX InstanceNormalization kernel; near-constant blueprint regions are sensitive.
+    ONNX InstanceNormalization kernel; use float64 reductions to avoid accumulated
+    rounding error over near-constant, large blueprint regions.
     """
     def __init__(self,n):
         super().__init__()
@@ -28,10 +29,10 @@ class StableGroupNorm(nn.Module):
         self.weight=nn.Parameter(n.weight.detach().clone())
         self.bias=nn.Parameter(n.bias.detach().clone())
     def forward(self,x):
-        y=x.reshape(x.shape[0],self.groups,-1)
+        y=x.reshape(x.shape[0],self.groups,-1).double()
         z=y-y.mean(dim=-1,keepdim=True)
         z=z*torch.rsqrt((z*z).mean(dim=-1,keepdim=True)+self.eps)
-        return z.reshape(x.shape)*self.weight[None,:,None,None]+self.bias[None,:,None,None]
+        return z.float().reshape(x.shape)*self.weight[None,:,None,None]+self.bias[None,:,None,None]
 
 export_base=copy.deepcopy(base)
 for m in export_base.modules():
