@@ -65,13 +65,10 @@ def read_feed(url,token):
     if invalid and not offers:raise FeedUnavailable('Feed contains no usable offers')
     return offers,invalid
 
-def search(material,finish,min_price_m2,max_price_m2):
+def authorized_offers():
     global _cache
-    if material not in MATERIALS or finish not in FINISHES|{'any'}:raise ValueError('Invalid filters')
-    low=number(min_price_m2,0,1e7);high=number(max_price_m2,0,1e7)
-    if low>high:raise ValueError('Invalid price range')
     if os.environ.get('OBRA_SUPPLIER_FEED_AUTHORIZED')!='1' or not os.environ.get('OBRA_SUPPLIER_FEED_URL'):
-        return {'status':'not_configured','offers':[],'message':'No authorized supplier feed configured.'}
+        return None
     url=os.environ['OBRA_SUPPLIER_FEED_URL']; token=os.environ.get('OBRA_SUPPLIER_FEED_TOKEN','')
     # Cache only when the supplier permits it. Default: on demand, no persistent catalog.
     ttl=min(300,max(0,int(os.environ.get('OBRA_SUPPLIER_CACHE_SECONDS','0'))))
@@ -84,6 +81,15 @@ def search(material,finish,min_price_m2,max_price_m2):
             except Exception as exc:raise FeedUnavailable('Authorized supplier feed unavailable') from exc
             _cache=(url,now,offers,invalid) if ttl else None
     finally:_lock.release()
+    return offers,invalid
+
+def search(material,finish,min_price_m2,max_price_m2):
+    if material not in MATERIALS or finish not in FINISHES|{'any'}:raise ValueError('Invalid filters')
+    low=number(min_price_m2,0,1e7);high=number(max_price_m2,0,1e7)
+    if low>high:raise ValueError('Invalid price range')
+    result=authorized_offers()
+    if result is None:return {'status':'not_configured','offers':[],'message':'No authorized supplier feed configured.'}
+    offers,invalid=result
     price=lambda x:x['price']/x['coverage_m2'] if x['price_unit']=='box' else x['price']
     matches=[x for x in offers if x['material']==material and (finish=='any' or x['finish']==finish) and low<=price(x)<=high]
     return {'status':'ok','offers':sorted(matches,key=price),'invalid_rows':invalid,'stock_verified':False}
