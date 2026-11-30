@@ -37,6 +37,7 @@ def predict(items,weights):
     if not np.isfinite(res) or res<=0 or res>.15:raise ValueError('Raster resolution outside model preparation limit; select smaller floor view')
     t=Affine(res,0,cx-side/2,0,-res,cy+side/2);im=draw_raster(items,t,size)
     opts=ort.SessionOptions();opts.intra_op_num_threads=1;opts.inter_op_num_threads=1;opts.enable_cpu_mem_arena=False;opts.enable_mem_pattern=False
+    opts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     session=ort.InferenceSession(str(model_path),sess_options=opts,providers=['CPUExecutionProvider'])
     fg,edge=session.run(None,{'image':im.astype(np.float32)[None,None]/255.})
     return geometry_extract(fg[0],edge[0],t),im,t
