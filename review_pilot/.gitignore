@@ -1,0 +1,13 @@
+*.pt
+*.pth
+*.dxf
+*.dwg
+*.npz
+*.sqlite*
+*.geojson
+*.csv
+*.png
+*.zip
+*.json
+__pycache__/
+.venv/

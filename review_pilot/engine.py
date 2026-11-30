@@ -1,0 +1,245 @@
+"""Experimental DXF room extraction. Coordinates are metres, not map coordinates.
+No printed area is used to construct or resize a room. All candidates are unreviewed.
+Only modelspace, one selected plan; no automatic floor or building identification.
+"""
+import argparse, collections, hashlib, json, math, re, unicodedata
+from pathlib import Path
+import ezdxf
+from ezdxf import bbox
+from ezdxf.path import from_hatch, make_path
+from ezdxf.disassemble import recursive_decompose
+import numpy as np
+from shapely import make_valid, set_precision
+from shapely.geometry import Polygon, Point, LineString, mapping, shape, box
+from shapely.ops import unary_union, polygonize, split
+from shapely.affinity import rotate, translate
+from obraml.schema import polygons
+from hybrid_pilot import predict, UNITS
+
+MIN_AREA=.5
+MAX_ENTITIES=25000
+MAX_SEGMENTS=150000
+GRID=.001
+ROLES=('wall','opening','glazing','column','floor','floor_hatch','label','fixture','ignored','unknown')
+def norm(s):
+    return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
+def layer_role(layer):
+    s=norm(layer)
+    if re.search(r'(area[-_ ]?iden|room[-_ ]?(tag|label)|ambiente[-_ ]?(texto|label)|room[-_ ]?text)',s):return 'label'
+    if re.search(r'(anno|dimension|cota|grid|eje|text|title|mobili|furn|electric|elec|lite|symbol|simbol)',s):return 'ignored'
+    if re.search(r'(wall|muro|pared|partition|tabique)',s):return 'wall'
+    if re.search(r'(door|puerta)',s):return 'opening'
+    if re.search(r'(glaz|window|ventana|vidrio)',s):return 'glazing'
+    if re.search(r'(cols|column|columna|pillar|pilar)',s):return 'column'
+    if re.search(r'(flor|floor|piso|suelo|solado)',s):return 'floor_hatch' if re.search(r'(patt|hatch|achur)',s) else 'floor'
+    if re.search(r'(sanr|fixt|sanitar|case|equip|cocina)',s):return 'fixture'
+    return 'unknown'
+def parts(g):return list(polygons(g))
+def lineparts(g):
+    if g.is_empty:return []
+    if g.geom_type in ('LineString','LinearRing'):return [LineString(g)]
+    if hasattr(g,'geoms'):return [l for p in g.geoms for l in lineparts(p)]
+    return []
+def digest(path):
+    h=hashlib.sha256()
+    with open(path,'rb') as f:
+        for b in iter(lambda:f.read(1024**2),b''):h.update(b)
+    return h.hexdigest()
+def parse_area(s):
+    m=re.fullmatch(r'\s*(\d+(?:[.,]\d+)?)\s*(?:m\s*(?:²|2|\^2)|sq\s*m)\s*',s,re.I)
+    return float(m.group(1).replace(',','.')) if m else None
+
+def read_dxf(path,metres_per_unit=None,overrides=None):
+    doc=ezdxf.readfile(path); m=doc.modelspace(); factor=float(metres_per_unit or UNITS.get(int(doc.units),0));
+    if not math.isfinite(factor) or factor<=0:raise ValueError('Drawing units unknown; supply metres per drawing unit.')
+    if len(m)>MAX_ENTITIES:raise ValueError('Too many top-level entities; select a single floor drawing.')
+    overrides=overrides or {}; roles={l.dxf.name:overrides.get(l.dxf.name,layer_role(l.dxf.name)) for l in doc.layers}
+    if set(roles.values())-set(ROLES):raise ValueError('Unknown layer role')
+    count=collections.Counter(); skipped=collections.Counter(); total=0; data={k:[] for k in ('walls','wall_lines','floor_lines','glazing','opening_lines','thresholds','fixtures','floor_shells','label_boxes','texts','display')};
+    def xy(v):return (float(v.x)*factor,float(v.y)*factor)
+    def paths(e):
+        nonlocal total
+        try:
+            if e.dxftype()=='LINE':ls=[LineString([xy(e.dxf.start),xy(e.dxf.end)])]
+            else:
+                pp=make_path(e); vv=[xy(q) for q in pp.flattening(.002/factor,segments=4)];ls=[LineString(vv)] if len(vv)>1 else []
+            ls=[l for l in ls if l.length>1e-8 and np.isfinite(l.bounds).all()];total+=sum(len(l.coords) for l in ls)
+        except (ValueError,TypeError,NotImplementedError,AttributeError,ezdxf.DXFError):return []
+        if total>MAX_SEGMENTS:raise ValueError('Drawing exceeds supported vertex budget; select smaller floor.')
+        return ls
+    def hatch(e):
+        ps=[]
+        for p in from_hatch(e):
+            vv=[xy(v) for v in p.flattening(.001/factor,segments=4)]
+            if len(vv)>=4:ps.extend(parts(make_valid(Polygon(vv))))
+        # Original hatch may contain masks; floor shells remain only supplementary evidence.
+        g=Polygon()
+        for p in ps:g=g.symmetric_difference(p)
+        return g,ps
+    def block_lines(e):
+        ls=[]
+        for v in recursive_decompose([e]):ls.extend(paths(v))
+        return ls
+    for e in m:
+        l=e.dxf.layer; role=roles.get(l,layer_role(l)); t=e.dxftype();count[(l,role)]+=1
+        if role in ('ignored','unknown'):continue
+        try:
+            if t in ('TEXT','MTEXT','ATTRIB') and role=='label':
+                s=e.plain_text() if hasattr(e,'plain_text') else e.dxf.text; s=s.strip();p=Point(xy(e.dxf.insert)); data['texts'].append({'text':s,'point':[p.x,p.y],'handle':e.dxf.handle});continue
+            if role=='label':
+                if t=='LWPOLYLINE' and e.closed:
+                    pp=paths(e)
+                    if pp:
+                        g=Polygon(pp[0]);
+                        if g.is_valid and g.area>0:data['label_boxes'].append(g)
+                continue
+            if t=='HATCH' and role in ('wall','column','floor_hatch','floor'):
+                g,ps=hatch(e)
+                if role in ('wall','column'):data['walls']+=parts(g)
+                else:data['floor_shells'] += [p for p in ps if p.area>=MIN_AREA]
+                continue
+            ls=block_lines(e) if t=='INSERT' else paths(e)
+            if not ls:skipped[(l,t)]+=1;continue
+            if role in ('wall','column'):
+                data['wall_lines']+=ls
+                if role=='column':data['walls']+=list(polygonize(unary_union(ls)))
+            elif role=='floor':data['floor_lines']+=ls
+            elif role=='fixture':data['fixtures']+=ls
+            elif role in ('opening','glazing'):
+                data['opening_lines']+=ls
+                if role=='glazing':data['glazing']+=ls
+                if t=='INSERT' and (role=='opening' or not re.search(r'cwm|mullion|montante',norm(l))):
+                    # Block-local X is a hypothesis for the threshold axis, not a general door-width decoder.
+                    b=bbox.extents(doc.blocks[e.dxf.name]);a,z=sorted([b.extmin.x*factor*e.dxf.xscale,b.extmax.x*factor*e.dxf.xscale]); x,y=xy(e.dxf.insert)
+                    if .05<z-a<5:
+                        seg=translate(rotate(LineString([(a,0),(z,0)]),e.dxf.rotation,origin=(0,0)),x,y)
+                        data['thresholds'].append({'line':seg,'role':role,'handle':e.dxf.handle,'block':e.dxf.name})
+        except (ValueError,TypeError,NotImplementedError,AttributeError,ezdxf.DXFError) as ex:
+            if 'budget' in str(ex):raise
+            skipped[(l,t)]+=1
+    if not data['walls'] and not data['wall_lines']:raise ValueError('No recognized wall geometry. Assign wall layers explicitly.')
+    data['wall']=unary_union(data['walls']) if data['walls'] else Polygon()
+    data['metadata']={'source':Path(path).name,'unit_code':int(doc.units),'metres_per_unit':factor,'unit_source':'override' if metres_per_unit else 'DXF header; confirm before review','entity_count':len(m),'layer_roles':[{'layer':l,'role':r,'count':v} for (l,r),v in sorted(count.items())],'skipped':[{'layer':l,'type':t,'count':v} for (l,t),v in skipped.items()],'scope':'modelspace, single selected plan; Z and paper layouts are not independently reconstructed'}
+    return data
+
+def associate_labels(d):
+    """Prefer actual annotation frames, then nearest unused name. Text is evidence, not ground truth."""
+    texts=d['texts']; areas=[t for t in texts if parse_area(t['text']) is not None];names=[t for t in texts if parse_area(t['text']) is None];used=set();labels=[]
+    for i,a in enumerate(areas):
+        p=Point(a['point']);frames=sorted([b for b in d['label_boxes'] if b.buffer(.01).covers(p)],key=lambda b:b.area)
+        near=[]
+        if frames:near=[t for t in names if t['handle'] not in used and frames[0].buffer(.02).covers(Point(t['point']))]
+        # Collect multiline label fragments if this area is their uniquely nearest area anchor.
+        extra=[t for t in names if t['handle'] not in used and t not in near and p.distance(Point(t['point']))<.85 and min(areas,key=lambda z:Point(z['point']).distance(Point(t['point'])))['handle']==a['handle']]
+        near+=extra
+        near.sort(key=lambda t:-t['point'][1]);used.update(t['handle'] for t in near)
+        labels.append({'id':f'L{i+1}','name':' '.join(t['text'] for t in near) or f'Espacio {i+1}','point':a['point'],'printed_area_m2':parse_area(a['text']),'association':'annotation_frame' if frames and near else 'nearest_text' if near else 'area_only','source_handles':[a['handle'],*[t['handle'] for t in near]]})
+    for t in names:
+        if t['handle'] not in used and not areas:labels.append({'id':f'L{len(labels)+1}','name':t['text'],'point':t['point'],'printed_area_m2':None,'association':'name_only','source_handles':[t['handle']]})
+    return labels
+
+def hits(p,labels):return [l for l in labels if p.covers(Point(l['point']))]
+def extend(l,amount):
+    a=np.array(l.coords[0]); b=np.array(l.coords[-1]); u=(b-a)/np.linalg.norm(b-a);return LineString([a-u*amount,b+u*amount])
+def cad_faces(d,extension=.03):
+    lines=[*d['wall_lines'],*d['floor_lines'],*d['glazing'],*[extend(o['line'],extension) for o in d['thresholds']]]
+    if not d['wall'].is_empty:lines.append(d['wall'].boundary)
+    graph=unary_union([set_precision(l,GRID) for l in lines if not l.is_empty]);
+    return [p for p in polygonize(graph) if p.area>=MIN_AREA and p.intersection(d['wall']).area/p.area<.05]
+
+def split_with_evidence(p,labels,lines,depth=0):
+    """Propose separations only with CAD line support AND distinct source labels on each side.
+    No use of printed areas. Never claim the extrapolated section is a native CAD boundary.
+    """
+    labs=hits(p,labels)
+    if len(labs)<2 or depth>=6:return [(p,[])]
+    candidates=[]; seen=set(); diameter=math.hypot(p.bounds[2]-p.bounds[0],p.bounds[3]-p.bounds[1])+1
+    # Candidate directions restricted to actual nearly straight source segments, not arbitrary anchor bisectors.
+    for l in lines:
+        if l.length<.15 or l.distance(p)>.08:continue
+        a=np.array(l.coords[0]); b=np.array(l.coords[-1]); length=np.linalg.norm(b-a)
+        if length<.15 or length/l.length<.995:continue
+        u=(b-a)/length; angle=math.atan2(u[1],u[0])%math.pi;normal=np.array([-math.sin(angle),math.cos(angle)]); off=float(a@normal);key=(round(angle,2),round(off/.025));
+        if key in seen:continue
+        seen.add(key)
+        axis=LineString([a-u*diameter,b+u*diameter]);inter=axis.intersection(p);segments=[x for x in lineparts(inter) if x.length>.5]
+        if not segments:continue
+        try:pieces=parts(split(p,axis))
+        except ValueError:continue
+        if len(pieces)!=2 or min(q.area for q in pieces)<MIN_AREA:continue
+        h=[hits(q,labs) for q in pieces]
+        if any(not v for v in h) or sum(map(len,h))!=len(labs):continue
+        # Support length along divider from near-collinear source edges; perpendicular crossings do not count.
+        divider=unary_union([q.boundary for q in pieces]).intersection(axis); divlen=divider.length
+        if divlen<.5:continue
+        supports=[]
+        for s in lines:
+            if s.length<.015 or s.distance(divider)>.055:continue
+            aa=np.array(s.coords[0]);bb=np.array(s.coords[-1]);vv=bb-aa;nn=np.linalg.norm(vv)
+            if nn<.015 or abs(float(vv@normal))/nn>.12:continue
+            supports.append(s.buffer(.05,cap_style=2))
+        support=divider.intersection(unary_union(supports)).length if supports else 0
+        ratio=support/divlen
+        if support<.4 or ratio<.35:continue
+        # Preserve evidence, rank by actual support not printed area agreement.
+        candidates.append((ratio,support,-divlen,pieces,{'kind':'inferred_partition','support_fraction':round(ratio,3),'line':mapping(inter),'label_ids':[x['id'] for x in labs]}))
+    if not candidates:return [(p,[])]
+    _,_,_,pieces,evidence=max(candidates,key=lambda z:z[:3]);out=[]
+    for q in pieces:
+        for g,ev in split_with_evidence(q,labs,lines,depth+1):out.append((g,[evidence,*ev]))
+    return out
+
+def analyze(path,weights,metres_per_unit=None,overrides=None):
+    d=read_dxf(path,metres_per_unit,overrides);labels=associate_labels(d); base=cad_faces(d); extended=cad_faces(d,.12)
+    # Reconstruct threshold hypotheses; include native floor edges in guided divisions.
+    splitlines=[*d['floor_lines'],*[x['line'] for x in d['thresholds']]]
+    chosen=[]
+    for p in base:
+        original_hits=hits(p,labels); sub=[p]; closure=[]
+        if len(original_hits)>1:
+            # Permit a longer threshold only inside already ambiguous faces. Preserve single-label CAD faces.
+            ss=[q for q in extended if q.intersection(p).area/q.area>.995 and hits(q,original_hits)]
+            covered=unary_union(ss).intersection(p).area/p.area if ss else 0
+            ids=[x['id'] for q in ss for x in hits(q,original_hits)]
+            if len(ss)>1 and covered>.995 and sorted(ids)==sorted(x['id'] for x in original_hits):
+                sub=[max(parts(q.intersection(p)),key=lambda g:g.area) for q in ss];closure=[{'kind':'extended_door_threshold','extension_m':.12,'coverage_fraction':covered}]
+        for face in sub:
+            for q,ev in split_with_evidence(face,labels,splitlines):
+                evidence=closure+ev;chosen.append((q,'cad_partition_hypothesis' if evidence else 'cad_face',evidence))
+    # Preserve all CAD candidates. A CNN candidate can supplement uncovered space, never overwrite a CAD face by default.
+    items=[('separator','wall',g) for g in d['walls']+d['wall_lines']]+[('opening','threshold',extend(o['line'],.03).buffer(.055,cap_style=2)) for o in d['thresholds']]+[('opening','glazing',p) for p in d['glazing']]
+    cnn=[]; warning=[]
+    try:cnn,_,_=predict(items,weights);cnn=[p for p in cnn if p.area>=MIN_AREA]
+    except Exception as e:warning.append('CNN unavailable: '+str(e))
+    coverage=unary_union([g for g,_,_ in chosen]);suggestions=[]
+    # Uncovered floor hatch contours are secondary evidence, not net usable floor area.
+    for p in sorted(d['floor_shells'],key=lambda q:-q.area):
+        if not hits(p,labels):continue
+        if p.intersection(coverage).area/p.area>.10:continue
+        chosen.append((p,'floor_hatch_shell',[]));coverage=coverage.union(p)
+    for p in cnn:
+        frac=p.intersection(coverage).area/p.area
+        if frac<.05:
+            chosen.append((p,'cnn_unmatched',[]));coverage=coverage.union(p)
+        else:suggestions.append(p)
+    rooms=[]
+    for i,(p,src,ev) in enumerate(chosen):
+        h=hits(p,labels); name=h[0]['name'] if len(h)==1 else ' / '.join(l['name'] for l in h) if h else f'Espacio sin etiqueta {i+1}'
+        support=max((p.intersection(q).area/p.union(q).area for q in cnn if p.intersects(q)),default=0.)
+        rooms.append({'id':f'R{i+1}','name':name,'geometry':mapping(p),'area_m2':p.area,'perimeter_m':p.length,'source':src,'evidence':ev,'label_ids':[l['id'] for l in h],'printed_area_m2':h[0]['printed_area_m2'] if len(h)==1 else None,'cnn_iou':support,'reviewed':False,'flags':(['merged_label_candidates'] if len(h)>1 else ['unlabelled'] if not h else [])+(['inferred_boundary'] if ev or src!='cad_face' else [])})
+    for r in rooms:
+        if r['printed_area_m2'] and abs(r['area_m2']-r['printed_area_m2'])/r['printed_area_m2']>.05:r['flags'].append('area_annotation_difference_gt_5pct')
+    # A source annotation may not correspond to a single valid shape; retain it as unresolved.
+    for l in labels:
+        l['candidate_ids']=[r['id'] for r in rooms if l['id'] in r['label_ids']]
+    result={'metadata':d['metadata'],'labels':labels,'rooms':rooms,'comparison_candidates':{'cad':[mapping(p) for p in base],'cnn':[mapping(p) for p in cnn],'suppressed_cnn':[mapping(p) for p in suggestions]},'drawing':{'walls':[mapping(p) for p in parts(d['wall'])],'wall_lines':[mapping(p) for p in d['wall_lines']],'floor_lines':[mapping(p) for p in d['floor_lines']],'opening_lines':[mapping(p) for p in d['opening_lines']],'thresholds':[{'geometry':mapping(x['line']),'handle':x['handle']} for x in d['thresholds']]},'warnings':['Experimental, all areas require review and scale confirmation.','Open-plan divisions and door thresholds are hypotheses; do not infer physical walls from them.','Printed areas are source annotations, not independently verified measurements.','Fixture and furniture layers excluded from structural room graph; wall heights and openings for paint quantities not determined.',*warning]}
+    result['metadata']['source_sha256']=digest(path);result['metadata']['checkpoint_sha256']=digest(weights) if Path(weights).is_file() else None;return result
+
+def comparison(result):
+    rows=[]
+    for l in result['labels']:
+        rs=[r for r in result['rooms'] if l['id'] in r['label_ids']];valid=len(rs)==1 and len(rs[0]['label_ids'])==1; r=rs[0] if valid else {}; printed=l['printed_area_m2']; a=r.get('area_m2');
+        rows.append({'label_id':l['id'],'room':l['name'],'printed_m2':printed,'candidate_m2':a,'abs_error_pct':100*abs(a-printed)/printed if a is not None and printed else None,'source':r.get('source'),'status':'single_anchor' if valid else 'ambiguous' if rs else 'missing','candidate_ids':','.join(x['id'] for x in rs)})
+    return rows
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('dxf');p.add_argument('out');p.add_argument('--weights',default=str(Path(__file__).with_name('best_geometry.pt')));p.add_argument('--metres-per-unit',type=float);p.add_argument('--roles',help='JSON layer-to-role mapping');a=p.parse_args();res=analyze(a.dxf,a.weights,a.metres_per_unit,json.loads(Path(a.roles).read_text()) if a.roles else None);Path(a.out).write_text(json.dumps(res,ensure_ascii=False));print(json.dumps(comparison(res),ensure_ascii=False,indent=2))
