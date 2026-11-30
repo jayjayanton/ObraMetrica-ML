@@ -58,6 +58,18 @@ def quantity_ui():return FileResponse(ROOT/'quantities-ui.js',media_type='applic
 def health():
     ready=(ROOT/'best_geometry.onnx').is_file() if PUBLIC else (ROOT/'best_geometry.pt').is_file()
     return JSONResponse({'status':'ok' if ready else 'not_ready','cnn':'ready' if ready else 'missing','mode':'experimental','max_upload_mib':8},200 if ready else 503)
+@app.get('/suppliers.js')
+def suppliers_js():return FileResponse(ROOT/'suppliers.js',media_type='application/javascript')
+@app.get('/suppliers-ui.js')
+def suppliers_ui():return FileResponse(ROOT/'suppliers-ui.js',media_type='application/javascript')
+@app.get('/suppliers.css')
+def suppliers_css():return FileResponse(ROOT/'suppliers.css',media_type='text/css')
+@app.get('/api/materials/search')
+def materials_search(material:str='porcelain',finish:str='any',min_price_m2:float=0,max_price_m2:float=30):
+    from supplier_feed import search,FeedUnavailable
+    try:return search(material,finish,min_price_m2,max_price_m2)
+    except ValueError:raise HTTPException(400,'Invalid material or price filters.')
+    except FeedUnavailable:raise HTTPException(503,'Authorized supplier catalog is unavailable.')
 @app.get('/api/roles')
 def roles():return {'roles':ROLES}
 async def work(payload,content=None):
