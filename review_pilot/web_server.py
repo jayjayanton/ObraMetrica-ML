@@ -50,6 +50,11 @@ class LimitedBody:
 app.add_middleware(LimitedBody)
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html',media_type='text/html')
+@app.get('/demo.dxf')
+def demo():
+    path=ROOT/'static'/'demo_floor.dxf'
+    if not path.is_file():raise HTTPException(404,'Synthetic demo unavailable in this build.')
+    return FileResponse(path,media_type='application/dxf',filename='demo_floor.dxf')
 @app.get('/quantity.js')
 def quantity():return FileResponse(ROOT/'quantity.js',media_type='application/javascript')
 @app.get('/quantities-ui.js')
