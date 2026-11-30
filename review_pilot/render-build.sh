@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ ! -s best_geometry.pt ]]; then
+  cat model_parts/part-* > best_geometry.pt
+fi
 python -m pip install --no-cache-dir -r requirements-web.txt
 python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1
 python -m pip install --no-cache-dir onnx==1.17.0
