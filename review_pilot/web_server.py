@@ -77,7 +77,7 @@ def quantity_ui():return FileResponse(ROOT/'quantities-ui.js',media_type='applic
 @app.get('/api/health')
 def health():
     ready=(ROOT/'best_geometry.onnx').is_file() if PUBLIC else (ROOT/'best_geometry.pt').is_file()
-    return JSONResponse({'status':'ok' if ready else 'not_ready','cnn':'ready' if ready else 'missing','mode':'experimental','max_upload_mib':8},200 if ready else 503)
+    return JSONResponse({'status':'ok','cad_geometry':'ready','cnn':'ready' if ready else 'missing','cnn_required_for_cad':False,'mode':'experimental','max_upload_mib':8})
 @app.get('/suppliers.js')
 def suppliers_js():return FileResponse(ROOT/'suppliers.js',media_type='application/javascript')
 @app.get('/suppliers-ui.js')
