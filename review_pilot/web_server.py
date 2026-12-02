@@ -17,10 +17,23 @@ class LimitedBody:
     async def __call__(self,scope:Scope,receive:Receive,send:Send):
         if scope['type']!='http':return await self.app(scope,receive,send)
         headers=dict(scope.get('headers',[])); path=scope.get('path','');method=scope.get('method','')
+        origin=headers.get(b'origin',b'').decode('latin1')
+        host=headers.get(b'host',b'').decode('latin1')
+        # A single known frontend may submit drawings without leaving its workspace.
+        # Do not enable cross-origin credentials, wildcard origins, or unrelated routes.
+        pages_origin='https://jayjayanton.github.io'
+        pages_api=origin==pages_origin and path in ('/api/analyze','/api/edit')
+        if method=='OPTIONS' and pages_api:
+            return await Response(status_code=204,headers={
+                'Access-Control-Allow-Origin':pages_origin,
+                'Access-Control-Allow-Methods':'POST, OPTIONS',
+                'Access-Control-Allow-Headers':'Content-Type',
+                'Access-Control-Max-Age':'300',
+                'Vary':'Origin'
+            })(scope,receive,send)
         if method=='POST':
-            # Browser cross-site submissions rejected; API has no CORS.
-            origin=headers.get(b'origin',b'').decode('latin1');host=headers.get(b'host',b'').decode('latin1')
-            if origin and origin not in ('https://'+host,'http://'+host):return await JSONResponse({'detail':'Cross-site submission blocked.'},403)(scope,receive,send)
+            if origin and origin not in ('https://'+host,'http://'+host) and not pages_api:
+                return await JSONResponse({'detail':'Cross-site submission blocked.'},403)(scope,receive,send)
             limit=LIMIT_UPLOAD+64*1024 if path=='/api/analyze' else 4096 if path=='/api/materials/import' else LIMIT_EDIT
             try:
                 length=int(headers.get(b'content-length',b'0'))
@@ -45,6 +58,8 @@ class LimitedBody:
         async def secure(message):
             if message['type']=='http.response.start':
                 message['headers']=list(message.get('headers',[]))+[(b'cache-control',b'no-store'),(b'x-content-type-options',b'nosniff'),(b'x-frame-options',b'DENY'),(b'referrer-policy',b'no-referrer'),(b'content-security-policy',b"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")]
+                if pages_api:
+                    message['headers'] += [(b'access-control-allow-origin',pages_origin.encode()),(b'vary',b'Origin')]
             await send(message)
         await self.app(scope,receive,secure)
 app.add_middleware(LimitedBody)
