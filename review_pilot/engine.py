@@ -14,7 +14,7 @@ from shapely.geometry import Polygon, Point, LineString, mapping, shape, box
 from shapely.ops import unary_union, polygonize, split
 from shapely.affinity import rotate, translate
 from obraml.schema import polygons
-from web_inference import predict, UNITS
+UNITS={1:0.0254,2:0.3048,4:0.001,5:0.01,6:1.0}
 
 MIN_AREA=.5
 MAX_ENTITIES=25000
@@ -189,7 +189,7 @@ def split_with_evidence(p,labels,lines,depth=0):
         for g,ev in split_with_evidence(q,labs,lines,depth+1):out.append((g,[evidence,*ev]))
     return out
 
-def analyze(path,weights,metres_per_unit=None,overrides=None):
+def analyze(path,weights=None,metres_per_unit=None,overrides=None,*,compare_cnn=False):
     d=read_dxf(path,metres_per_unit,overrides);labels=associate_labels(d); base=cad_faces(d); extended=cad_faces(d,.12)
     # Reconstruct threshold hypotheses; include native floor edges in guided divisions.
     splitlines=[*d['floor_lines'],*[x['line'] for x in d['thresholds']]]
@@ -206,22 +206,22 @@ def analyze(path,weights,metres_per_unit=None,overrides=None):
         for face in sub:
             for q,ev in split_with_evidence(face,labels,splitlines):
                 evidence=closure+ev;chosen.append((q,'cad_partition_hypothesis' if evidence else 'cad_face',evidence))
-    # Preserve all CAD candidates. A CNN candidate can supplement uncovered space, never overwrite a CAD face by default.
-    items=[('separator','wall',g) for g in d['walls']+d['wall_lines']]+[('opening','threshold',extend(o['line'],.03).buffer(.055,cap_style=2)) for o in d['thresholds']]+[('opening','glazing',p) for p in d['glazing']]
+    # Native vector geometry is authoritative; CNN is optional research comparison only.
     cnn=[]; warning=[]
-    try:cnn,_,_=predict(items,weights);cnn=[p for p in cnn if p.area>=MIN_AREA]
-    except Exception as e:warning.append('CNN unavailable: '+str(e))
+    if compare_cnn:
+        if weights is None:raise ValueError('CNN comparison requires model weights.')
+        from web_inference import predict
+        items=[('separator','wall',g) for g in d['walls']+d['wall_lines']]+[('opening','threshold',extend(o['line'],.03).buffer(.055,cap_style=2)) for o in d['thresholds']]+[('opening','glazing',p) for p in d['glazing']]
+        try:cnn,_,_=predict(items,weights);cnn=[p for p in cnn if p.area>=MIN_AREA]
+        except Exception as e:warning.append('CNN comparison unavailable: '+str(e))
     coverage=unary_union([g for g,_,_ in chosen]);suggestions=[]
     # Uncovered floor hatch contours are secondary evidence, not net usable floor area.
     for p in sorted(d['floor_shells'],key=lambda q:-q.area):
         if not hits(p,labels):continue
         if p.intersection(coverage).area/p.area>.10:continue
         chosen.append((p,'floor_hatch_shell',[]));coverage=coverage.union(p)
-    for p in cnn:
-        frac=p.intersection(coverage).area/p.area
-        if frac<.05:
-            chosen.append((p,'cnn_unmatched',[]));coverage=coverage.union(p)
-        else:suggestions.append(p)
+    # Never promote a raster prediction into selectable CAD room geometry.
+    suggestions=list(cnn)
     rooms=[]
     for i,(p,src,ev) in enumerate(chosen):
         h=hits(p,labels); name=h[0]['name'] if len(h)==1 else ' / '.join(l['name'] for l in h) if h else f'Espacio sin etiqueta {i+1}'
@@ -233,7 +233,7 @@ def analyze(path,weights,metres_per_unit=None,overrides=None):
     for l in labels:
         l['candidate_ids']=[r['id'] for r in rooms if l['id'] in r['label_ids']]
     result={'metadata':d['metadata'],'labels':labels,'rooms':rooms,'comparison_candidates':{'cad':[mapping(p) for p in base],'cnn':[mapping(p) for p in cnn],'suppressed_cnn':[mapping(p) for p in suggestions]},'drawing':{'walls':[mapping(p) for p in parts(d['wall'])],'wall_lines':[mapping(p) for p in d['wall_lines']],'floor_lines':[mapping(p) for p in d['floor_lines']],'opening_lines':[mapping(p) for p in d['opening_lines']],'thresholds':[{'geometry':mapping(x['line']),'handle':x['handle']} for x in d['thresholds']]},'warnings':['Experimental, all areas require review and scale confirmation.','Open-plan divisions and door thresholds are hypotheses; do not infer physical walls from them.','Printed areas are source annotations, not independently verified measurements.','Fixture and furniture layers excluded from structural room graph; wall heights and openings for paint quantities not determined.',*warning]}
-    result['metadata']['source_sha256']=digest(path);result['metadata']['checkpoint_sha256']=digest(weights) if Path(weights).is_file() else None;return result
+    result['metadata']['source_sha256']=digest(path);result['metadata']['checkpoint_sha256']=digest(weights) if compare_cnn and weights is not None and Path(weights).is_file() else None;result['metadata']['processing_method']='cad_geometry';result['metadata']['cnn_comparison_requested']=compare_cnn;return result
 
 def comparison(result):
     rows=[]
@@ -242,4 +242,4 @@ def comparison(result):
         rows.append({'label_id':l['id'],'room':l['name'],'printed_m2':printed,'candidate_m2':a,'abs_error_pct':100*abs(a-printed)/printed if a is not None and printed else None,'source':r.get('source'),'status':'single_anchor' if valid else 'ambiguous' if rs else 'missing','candidate_ids':','.join(x['id'] for x in rs)})
     return rows
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('dxf');p.add_argument('out');p.add_argument('--weights',default=str(Path(__file__).with_name('best_geometry.pt')));p.add_argument('--metres-per-unit',type=float);p.add_argument('--roles',help='JSON layer-to-role mapping');a=p.parse_args();res=analyze(a.dxf,a.weights,a.metres_per_unit,json.loads(Path(a.roles).read_text()) if a.roles else None);Path(a.out).write_text(json.dumps(res,ensure_ascii=False));print(json.dumps(comparison(res),ensure_ascii=False,indent=2))
+    p=argparse.ArgumentParser();p.add_argument('dxf');p.add_argument('out');p.add_argument('--compare-cnn',action='store_true');p.add_argument('--weights',default=str(Path(__file__).with_name('best_geometry.pt')));p.add_argument('--metres-per-unit',type=float);p.add_argument('--roles',help='JSON layer-to-role mapping');a=p.parse_args();res=analyze(a.dxf,a.weights,a.metres_per_unit,json.loads(Path(a.roles).read_text()) if a.roles else None,compare_cnn=a.compare_cnn);Path(a.out).write_text(json.dumps(res,ensure_ascii=False));print(json.dumps(comparison(res),ensure_ascii=False,indent=2))
