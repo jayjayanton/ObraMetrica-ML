@@ -10,7 +10,7 @@ folder=Path(sys.argv[1]); request=json.loads((folder/'request.json').read_text()
 try:
     if mode=='analyze':
         from engine import analyze
-        p=analyze(folder/'drawing.dxf',ROOT/'best_geometry.pt',request['factor'],request['roles']);p['scale_confirmed']=False;p['metadata']['source']=request['filename'];result=p
+        p=analyze(folder/'drawing.dxf',metres_per_unit=request['factor'],overrides=request['roles']);p['scale_confirmed']=False;p['metadata']['source']=request['filename'];result=p
     elif mode=='edit':
         from editor import apply_edit
         p,selection=apply_edit(request['project'],request['operation']);result={'project':p,'selection':selection}
