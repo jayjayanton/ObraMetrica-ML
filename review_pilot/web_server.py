@@ -1,10 +1,11 @@
 """Public experimental preview. Single concurrent request, bounded bodies and isolated worker."""
-import asyncio, json, math, os, sys, tempfile, time
+import asyncio, json, math, os, signal, sys, tempfile, time
 from pathlib import Path
 from collections import deque
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Scope, Receive, Send
+from dwg_conversion import converter_available, is_dwg_signature
 ROOT=Path(__file__).resolve().parent
 PUBLIC=os.getenv('OBRA_PUBLIC')=='1'
 LIMIT_UPLOAD=8*1024*1024
@@ -77,7 +78,8 @@ def quantity_ui():return FileResponse(ROOT/'quantities-ui.js',media_type='applic
 @app.get('/api/health')
 def health():
     ready=(ROOT/'best_geometry.onnx').is_file() if PUBLIC else (ROOT/'best_geometry.pt').is_file()
-    return JSONResponse({'status':'ok','cad_geometry':'ready','cnn':'ready' if ready else 'missing','cnn_required_for_cad':False,'mode':'experimental','max_upload_mib':8})
+    dwg_ready=converter_available()
+    return JSONResponse({'status':'ok','cad_geometry':'ready','dwg_conversion':'ready' if dwg_ready else 'unavailable','supported_formats':['dxf','dwg'] if dwg_ready else ['dxf'],'cnn':'ready' if ready else 'missing','cnn_required_for_cad':False,'mode':'experimental','max_upload_mib':8})
 @app.get('/suppliers.js')
 def suppliers_js():return FileResponse(ROOT/'suppliers.js',media_type='application/javascript')
 @app.get('/suppliers-ui.js')
@@ -105,6 +107,14 @@ def materials_search(material:str='porcelain',finish:str='any',min_price_m2:floa
     except FeedUnavailable:raise HTTPException(503,'Authorized supplier catalog is unavailable.')
 @app.get('/api/roles')
 def roles():return {'roles':ROLES}
+async def stop_worker(child):
+    """Stop the worker and its native converter before deleting request files."""
+    try:
+        if os.name=='posix':os.killpg(child.pid,signal.SIGKILL)
+        elif child.returncode is None:child.kill()
+    except ProcessLookupError:pass
+    await child.wait()
+
 async def work(payload,content=None):
     if lock.locked():raise HTTPException(429,'Another drawing or edit is being processed. Try again shortly.')
     async with lock:
@@ -120,15 +130,20 @@ async def work(payload,content=None):
             recent_edits.append(now)
         with tempfile.TemporaryDirectory(prefix='obra-review-') as td:
             d=Path(td);(d/'request.json').write_text(json.dumps(payload),encoding='utf-8')
-            if content is not None:(d/'drawing.dxf').write_bytes(content)
-            env=dict(os.environ,OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
-            child=await asyncio.create_subprocess_exec(sys.executable,str(ROOT/'public_worker.py'),td,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL,env=env)
+            if content is not None:
+                source_format=payload.get('source_format','dxf')
+                if source_format not in ('dxf','dwg'):raise HTTPException(400,'Unsupported drawing format.')
+                (d/('drawing.'+source_format)).write_bytes(content)
+            # Native conversion temporary files remain inside this request directory,
+            # including when a timed-out worker cannot run its own cleanup handlers.
+            env=dict(os.environ,OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',TMPDIR=td)
+            child=await asyncio.create_subprocess_exec(sys.executable,str(ROOT/'public_worker.py'),td,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL,env=env,start_new_session=os.name=='posix')
             try:await asyncio.wait_for(child.wait(),timeout=85)
             except (asyncio.TimeoutError,asyncio.CancelledError):
-                if child.returncode is None:child.kill();await child.wait()
+                await stop_worker(child)
                 raise HTTPException(504,'Processing time limit reached. Try a smaller single-floor drawing.')
             finally:
-                if child.returncode is None:child.kill();await child.wait()
+                if child.returncode is None:await stop_worker(child)
             result=d/'result.json'
             if child.returncode!=0 or not result.is_file() or result.stat().st_size>16*1024*1024:raise HTTPException(422,'Drawing exceeded processing limits or could not be interpreted.')
             out=json.loads(result.read_text());
@@ -137,17 +152,23 @@ async def work(payload,content=None):
 @app.post('/api/analyze')
 async def analyze_file(file:UploadFile=File(...),metres_per_unit:str=Form(''),roles_json:str=Form('{}')):
     name=(file.filename or '').replace('\\','/').split('/')[-1][:160]
-    if not name.lower().endswith('.dxf'):raise HTTPException(400,'This preview accepts DXF only. Convert DWG locally first.')
+    source_format=Path(name).suffix.lower().lstrip('.')
+    if source_format not in ('dxf','dwg'):
+        await file.close()
+        raise HTTPException(400,'Upload a DWG or DXF drawing.')
     b=await file.read(LIMIT_UPLOAD+1);await file.close()
-    if len(b)>LIMIT_UPLOAD:raise HTTPException(413,'DXF limit: 8 MiB.')
+    if len(b)>LIMIT_UPLOAD:raise HTTPException(413,'Drawing limit: 8 MiB.')
     if not b.strip():raise HTTPException(400,'Empty drawing.')
+    if source_format=='dwg':
+        if not is_dwg_signature(b[:6]):raise HTTPException(400,'Invalid DWG signature. Upload an original DWG file.')
+        if not converter_available():raise HTTPException(503,'DWG conversion is temporarily unavailable. Please try again later.')
     try:
         factor=float(metres_per_unit) if metres_per_unit else None
         if factor is not None and (not math.isfinite(factor) or factor<1e-8 or factor>1000):raise ValueError()
         roles=json.loads(roles_json)
         if not isinstance(roles,dict) or len(roles)>1000 or any(not isinstance(k,str) or len(k)>255 or v not in ROLES for k,v in roles.items()):raise ValueError()
     except (ValueError,TypeError):raise HTTPException(400,'Invalid unit or layer settings.')
-    return await work({'mode':'analyze','filename':name,'factor':factor,'roles':roles},b)
+    return await work({'mode':'analyze','filename':name,'source_format':source_format,'factor':factor,'roles':roles},b)
 @app.post('/api/edit')
 async def edit(req:Request):
     try:

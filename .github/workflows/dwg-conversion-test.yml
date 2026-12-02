@@ -1,7 +1,7 @@
 name: DWG conversion test
 on:
   push:
-    branches: [test-dwg-conversion]
+    branches: [test-dwg-conversion, cad-geometry-deploy, deploy-review]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install Python dependencies
-        run: python -m pip install -r review_pilot/requirements-web.txt
+        run: python -m pip install -r review_pilot/requirements-web.txt httpx==0.28.1
       - name: Build verified LibreDWG release
         run: bash review_pilot/install_dwg_converter.sh
       - name: Check DWG conversion guards and provenance
@@ -26,4 +26,9 @@ jobs:
         run: python review_pilot/smoke_dwg.py
         env:
           PYTHONPATH: .
+          OBRA_PUBLIC: '1'
+      - name: Verify DWG upload and public API boundaries
+        run: python -m unittest discover -s review_pilot/tests -p 'test_web_api.py' -v
+        env:
+          PYTHONPATH: review_pilot
           OBRA_PUBLIC: '1'

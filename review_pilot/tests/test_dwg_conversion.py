@@ -87,7 +87,7 @@ class DwgConversionTests(unittest.TestCase):
 
     def test_invalid_input_never_runs_converter(self):
         with patch.object(dwg.subprocess, "run") as run:
-            for data in (b"", b"not a DWG"):
+            for data in (b"", b"not a DWG", b"AC10", b"AC10zz"):
                 with self.subTest(data=data):
                     self.source.write_bytes(data)
                     with self.assertRaises(ValueError):

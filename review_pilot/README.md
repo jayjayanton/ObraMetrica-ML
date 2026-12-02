@@ -1,6 +1,6 @@
-# ObraMétrica — hybrid DXF space review (local pilot)
+# ObraMétrica — CAD space review (local pilot)
 
-**Status:** experimental single-plan, modelspace DXF prototype. This source directory is not the public GitHub Pages site, and has not been deployed. It is intended for local/trusted-user testing only. It contains source code only; trained weights and customer drawings are intentionally excluded. Copy your private, verified `best_geometry.pt` checkpoint into this directory before processing a DXF. The expected SHA-256 is `fd6fe88bbea738a714b3eb4d4d4886985be49e44b6635318535b2556ffec2da0`. The private review JSON is delivered separately. Do not distribute it or the real-plan screenshots without permission.
+**Status:** experimental single-plan, modelspace DWG/DXF prototype. This source directory is not the public GitHub Pages site, and has not been deployed. It is intended for local/trusted-user testing only. It contains source code only; trained weights and customer drawings are intentionally excluded. Native CAD extraction does not require CNN weights. Optional research comparisons can use your private, verified `best_geometry.pt` checkpoint. The expected SHA-256 is `fd6fe88bbea738a714b3eb4d4d4886985be49e44b6635318535b2556ffec2da0`. The private review JSON is delivered separately. Do not distribute it or the real-plan screenshots without permission.
 
 ## Start locally (Windows)
 
@@ -17,7 +17,7 @@ If your installed Python is 3.12, replace `-3.11` with `-3.12`. Installation dow
 
 ## Review a drawing
 
-- Upload an authorized DXF, or open the separately delivered `ObraMetrica_Private_Review_Project.json` to inspect the existing real-plan candidates without rerunning inference.
+- Upload an authorized DWG or DXF, or open the separately delivered `ObraMetrica_Private_Review_Project.json` to inspect the existing real-plan candidates without rerunning inference.
 - In Units, layers and preprocessing, confirm the drawing scale independently. Change the metres-per-unit override and assigned layer roles and reprocess if necessary. Reprocessing replaces the candidate project and discards edits; save before reprocessing.
 - Select a space, inspect its calculated area and perimeter, source text, discrepancies, and review flags. Doors and CNN overlays can be toggled. Scroll to zoom; Alt-drag to pan.
 - **Split:** select one room; click two points that form a line fully crossing the room. The geometry kernel conserves total area and reassociates source labels. A split is a proposed boundary, not automatically a physical wall.
@@ -45,4 +45,4 @@ for the pinned installer, regression checks, and real DWG round-trip command.
 
 ## Scope limitations and next steps
 
-One modelspace floor at a time. DXF only in this pilot; DWG requires a separately installed converter, which may be reused from PredioAI's implementation subject to its license and deployment requirements. Non-planar geometries, layout/viewport extraction, arbitrary CAD blocks, ambiguous layer semantics and unknown scales need further handling. Do not expose this local prototype as a public service before resource limits, authentication, project storage, file isolation, concurrency and security review. Evaluate on independent plans and Swiss-derived vector/DXF examples before making accuracy claims.
+One modelspace floor at a time. DWG and DXF uploads use the same bounded processing worker, with an 8 MiB input limit. DWG conversion requires the verified LibreDWG installation described in [DWG conversion verification](DWG_TESTING.md). Non-planar geometries, layout/viewport extraction, arbitrary CAD blocks, ambiguous layer semantics and unknown scales need further handling. Do not expose this local prototype as a public service before resource limits, authentication, project storage, file isolation, concurrency and security review. Evaluate on independent plans and Swiss-derived vector/DXF examples before making accuracy claims.

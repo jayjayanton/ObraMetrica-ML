@@ -15,14 +15,27 @@ def cad_install_dir():
     return Path(os.environ.get("OBRA_CAD_DIR") or ROOT.parent / ".cad").resolve()
 
 
+def converter_path():
+    return Path(os.environ.get("DWG_CONVERTER_PATH") or cad_install_dir() / "bin/dwg2dxf").resolve()
+
+
+def converter_available():
+    path = converter_path()
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def is_dwg_signature(data):
+    return len(data) >= 6 and data[:4] == b"AC10" and data[4:6].isdigit()
+
+
 def analyze_dwg(path, metres_per_unit=None, overrides=None):
     path = Path(path)
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_DWG:
         raise ValueError("DWG must contain data and be at most 8 MiB.")
     with path.open("rb") as stream:
-        if stream.read(6)[:4] != b"AC10":
+        if not is_dwg_signature(stream.read(6)):
             raise ValueError("Invalid DWG signature.")
-    converter = Path(os.environ.get("DWG_CONVERTER_PATH") or cad_install_dir() / "bin/dwg2dxf").resolve()
+    converter = converter_path()
     if not converter.is_file() or not os.access(converter, os.X_OK):
         raise RuntimeError("DWG converter unavailable.")
     with tempfile.TemporaryDirectory(prefix="obra-dwg-") as tmp:

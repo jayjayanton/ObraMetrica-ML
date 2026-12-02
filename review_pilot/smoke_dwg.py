@@ -1,10 +1,13 @@
 """Exercise real LibreDWG encoding/decoding without customer plans."""
 import hashlib
+import json
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import ezdxf
-from dwg_conversion import analyze_dwg, cad_install_dir
+from dwg_conversion import cad_install_dir
 
 
 def main():
@@ -12,7 +15,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         src = d / "two_rooms.dxf"
-        dwg = d / "two_rooms.dwg"
+        dwg = d / "drawing.dwg"
         doc = ezdxf.new("R2000", units=6)
         doc.layers.new("A-WALL")
         m = doc.modelspace()
@@ -22,10 +25,20 @@ def main():
         subprocess.run([str(encoder), "-o", str(dwg), str(src)], timeout=45, check=True)
         source_data = dwg.read_bytes()
         assert source_data.startswith(b"AC10")
-        p = analyze_dwg(dwg)
+        (d / 'request.json').write_text(json.dumps({
+            'mode':'analyze','filename':'two_rooms.dwg','source_format':'dwg',
+            'factor':None,'roles':{},
+        }))
+        subprocess.run([sys.executable,str(Path(__file__).with_name('public_worker.py')),str(d)],
+                       env=dict(os.environ,OBRA_PUBLIC='1',OPENBLAS_NUM_THREADS='1',
+                                OMP_NUM_THREADS='1',TMPDIR=str(d)),timeout=85,check=True)
+        response=json.loads((d / 'result.json').read_text())
+        assert response['ok'],response
+        p=response['result']
         faces = [r for r in p["rooms"] if r["source"] == "cad_face"]
         assert len(faces) == 2 and all(abs(r["area_m2"]-12)<0.12 for r in faces), faces
         assert p["metadata"]["source_format"] == "dwg"
+        assert p["metadata"]["source"] == "two_rooms.dwg"
         assert p["metadata"]["source_sha256"] == hashlib.sha256(source_data).hexdigest()
         assert p["metadata"]["converted_format"] == "dxf"
         assert p["metadata"]["converted_sha256"] != p["metadata"]["source_sha256"]

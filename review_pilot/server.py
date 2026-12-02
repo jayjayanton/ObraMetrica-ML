@@ -5,6 +5,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from engine import analyze, ROLES
 from editor import apply_edit
+from web_server import analyze_file as analyze_cad_upload
 ROOT=Path(__file__).resolve().parent
 app=FastAPI(title='ObraMétrica | Review pilot')
 @app.get('/',response_class=HTMLResponse)
@@ -42,14 +43,7 @@ def materials_search(material:str='porcelain',finish:str='any',min_price_m2:floa
 def roles():return {'roles':ROLES}
 @app.post('/api/analyze')
 async def analyze_file(file:UploadFile=File(...),metres_per_unit:str=Form(''),roles_json:str=Form('{}')):
-    if not (file.filename or '').lower().endswith('.dxf'):raise HTTPException(400,'This pilot accepts DXF. Convert DWG locally first.')
-    b=await file.read(35*1024*1024+1)
-    if len(b)>35*1024*1024:raise HTTPException(413,'Maximum DXF size is 35 MiB.')
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            path=Path(td)/Path(file.filename).name;path.write_bytes(b)
-            out=analyze(path,ROOT/'best_geometry.pt',float(metres_per_unit) if metres_per_unit else None,json.loads(roles_json));out['scale_confirmed']=False;return out
-    except Exception as e:raise HTTPException(422,str(e)) from e
+    return await analyze_cad_upload(file,metres_per_unit,roles_json)
 @app.post('/api/edit')
 async def edit(req:Request):
     b=await req.body()
