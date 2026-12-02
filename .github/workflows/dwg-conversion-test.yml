@@ -1,0 +1,22 @@
+name: DWG conversion test
+on:
+  push:
+    branches: [test-dwg-conversion]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-dwg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r review_pilot/requirements-web.txt
+      - run: bash review_pilot/install_dwg_converter.sh
+      - run: python review_pilot/smoke_dwg.py
+        env:
+          PYTHONPATH: .
+          OBRA_PUBLIC: '1'
