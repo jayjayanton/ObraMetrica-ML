@@ -38,6 +38,9 @@ On the supplied private DXF, 14 printed area annotations were parsed, including 
 
 ## Tests
 
+For the isolated native DWG converter, see [DWG conversion verification](DWG_TESTING.md)
+for the pinned installer, regression checks, and real DWG round-trip command.
+
 `python -m unittest discover -s tests -v` runs synthetic correction/role tests. Set environment variable `REAL_PROJECT` to the separately delivered private review JSON for the additional case test. The actual local DXF upload API and browser split/merge were also exercised during development. Browser test used an in-process API bridge because this execution environment blocks local browser navigation; production hosting and browser/network integration still need deployment testing.
 
 ## Scope limitations and next steps
