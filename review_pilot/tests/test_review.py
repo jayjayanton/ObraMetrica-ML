@@ -8,6 +8,30 @@ from editor import apply_edit
 def r(i,g):return {'id':i,'name':i,'geometry':mapping(g),'source':'cad_face','area_m2':g.area,'perimeter_m':g.length,'label_ids':[],'reviewed':False,'evidence':[],'flags':[]}
 def proj(*rooms):return {'rooms':list(rooms),'labels':[],'metadata':{},'drawing':{},'scale_confirmed':False}
 class TestReview(unittest.TestCase):
+ def test_annotation_frames_and_nearest_ties_keep_drawing_order(self):
+  def text(handle, value, x, y=0):
+   return {'handle':handle, 'text':value, 'point':[x,y]}
+
+  annotations = [
+   text('a','4 m²',0), text('b','3,5 m2',1),
+   text('tie','Sala',.5), text('framed','Principal',-1,.2),
+   text('next','Baño',1,.1), text('cutoff','Fuera',-.85),
+  ]
+  result = associate_labels({'texts':annotations, 'label_boxes':[]})
+  self.assertEqual([l['source_handles'] for l in result], [['a','tie'], ['b','next']])
+  self.assertEqual(result[1]['printed_area_m2'],3.5)
+  # A frame can include a distant fragment. The smallest covering frame wins.
+  result = associate_labels({'texts':annotations, 'label_boxes':[box(-2,-1,2,1),box(-1.1,-.1,.1,.3)]})
+  self.assertEqual(result[0]['source_handles'], ['a','framed','cutoff','tie'])
+  self.assertEqual(result[0]['association'], 'annotation_frame')
+  self.assertEqual(result[1]['name'], 'Baño')
+
+ def test_annotation_name_only_and_area_only(self):
+  name = {'handle':'n', 'text':'Sala', 'point':[0,0]}
+  anchor = {'handle':'a', 'text':'2 m2', 'point':[0,0]}
+  self.assertEqual(associate_labels({'texts':[name], 'label_boxes':[]})[0]['association'], 'name_only')
+  self.assertEqual(associate_labels({'texts':[anchor], 'label_boxes':[]})[0]['association'], 'area_only')
+
  def test_roles(self):
   self.assertEqual(layer_role('A-WALL-PATT'),'wall');self.assertEqual(layer_role('I-FURN'),'ignored');self.assertEqual(layer_role('A-ANNO-DIMS'),'ignored');self.assertEqual(layer_role('A-AREA-IDEN'),'label');self.assertEqual(layer_role('A-DOOR'),'opening');self.assertEqual(layer_role('muro'),'wall');self.assertEqual(layer_role('0'),'unknown')
  def test_area_parse(self):

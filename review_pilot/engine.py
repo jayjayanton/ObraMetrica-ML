@@ -9,7 +9,7 @@ from ezdxf import bbox
 from ezdxf.path import from_hatch, make_path
 from ezdxf.disassemble import recursive_decompose
 import numpy as np
-from shapely import make_valid, set_precision
+from shapely import STRtree, make_valid, set_precision
 from shapely.geometry import Polygon, Point, LineString, mapping, shape, box
 from shapely.ops import unary_union, polygonize, split
 from shapely.affinity import rotate, translate
@@ -21,6 +21,10 @@ MAX_ENTITIES=25000
 MAX_SEGMENTS=150000
 GRID=.001
 ROLES=('wall','opening','glazing','column','floor','floor_hatch','label','fixture','ignored','unknown')
+
+class VertexBudgetExceeded(ValueError):
+    """Stop the drawing import when the shared limit is reached."""
+
 def norm(s):
     return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
 def layer_role(layer):
@@ -57,20 +61,33 @@ def read_dxf(path,metres_per_unit=None,overrides=None):
     if set(roles.values())-set(ROLES):raise ValueError('Unknown layer role')
     count=collections.Counter(); skipped=collections.Counter(); total=0; data={k:[] for k in ('walls','wall_lines','floor_lines','glazing','opening_lines','thresholds','fixtures','floor_shells','label_boxes','texts','display')};
     def xy(v):return (float(v.x)*factor,float(v.y)*factor)
-    def paths(e):
+    def collect_vertices(vertices):
         nonlocal total
+        points = []
+        for vertex in vertices:
+            total += 1
+            if total > MAX_SEGMENTS:
+                raise VertexBudgetExceeded('Drawing exceeds supported vertex budget; select smaller floor.')
+            points.append(xy(vertex))
+        return points
+    def paths(e):
         try:
-            if e.dxftype()=='LINE':ls=[LineString([xy(e.dxf.start),xy(e.dxf.end)])]
+            if e.dxftype()=='LINE':
+                vertices = (e.dxf.start, e.dxf.end)
             else:
-                pp=make_path(e); vv=[xy(q) for q in pp.flattening(.002/factor,segments=4)];ls=[LineString(vv)] if len(vv)>1 else []
-            ls=[l for l in ls if l.length>1e-8 and np.isfinite(l.bounds).all()];total+=sum(len(l.coords) for l in ls)
+                vertices = make_path(e).flattening(.002/factor,segments=4)
+            points = collect_vertices(vertices)
+            if len(points) < 2:
+                return []
+            line = LineString(points)
+            return [line] if line.length > 1e-8 and np.isfinite(line.bounds).all() else []
+        except VertexBudgetExceeded:
+            raise
         except (ValueError,TypeError,NotImplementedError,AttributeError,ezdxf.DXFError):return []
-        if total>MAX_SEGMENTS:raise ValueError('Drawing exceeds supported vertex budget; select smaller floor.')
-        return ls
     def hatch(e):
         ps=[]
         for p in from_hatch(e):
-            vv=[xy(v) for v in p.flattening(.001/factor,segments=4)]
+            vv=collect_vertices(p.flattening(.001/factor,segments=4))
             if len(vv)>=4:ps.extend(parts(make_valid(Polygon(vv))))
         # Original hatch may contain masks; floor shells remain only supplementary evidence.
         g=Polygon()
@@ -114,8 +131,9 @@ def read_dxf(path,metres_per_unit=None,overrides=None):
                     if .05<z-a<5:
                         seg=translate(rotate(LineString([(a,0),(z,0)]),e.dxf.rotation,origin=(0,0)),x,y)
                         data['thresholds'].append({'line':seg,'role':role,'handle':e.dxf.handle,'block':e.dxf.name})
-        except (ValueError,TypeError,NotImplementedError,AttributeError,ezdxf.DXFError) as ex:
-            if 'budget' in str(ex):raise
+        except VertexBudgetExceeded:
+            raise
+        except (ValueError,TypeError,NotImplementedError,AttributeError,ezdxf.DXFError):
             skipped[(l,t)]+=1
     if not data['walls'] and not data['wall_lines']:raise ValueError('No recognized wall geometry. Assign wall layers explicitly.')
     data['wall']=unary_union(data['walls']) if data['walls'] else Polygon()
@@ -124,18 +142,54 @@ def read_dxf(path,metres_per_unit=None,overrides=None):
 
 def associate_labels(d):
     """Prefer actual annotation frames, then nearest unused name. Text is evidence, not ground truth."""
-    texts=d['texts']; areas=[t for t in texts if parse_area(t['text']) is not None];names=[t for t in texts if parse_area(t['text']) is None];used=set();labels=[]
-    for i,a in enumerate(areas):
-        p=Point(a['point']);frames=sorted([b for b in d['label_boxes'] if b.buffer(.01).covers(p)],key=lambda b:b.area)
-        near=[]
-        if frames:near=[t for t in names if t['handle'] not in used and frames[0].buffer(.02).covers(Point(t['point']))]
-        # Collect multiline label fragments if this area is their uniquely nearest area anchor.
-        extra=[t for t in names if t['handle'] not in used and t not in near and p.distance(Point(t['point']))<.85 and min(areas,key=lambda z:Point(z['point']).distance(Point(t['point'])))['handle']==a['handle']]
-        near+=extra
-        near.sort(key=lambda t:-t['point'][1]);used.update(t['handle'] for t in near)
-        labels.append({'id':f'L{i+1}','name':' '.join(t['text'] for t in near) or f'Espacio {i+1}','point':a['point'],'printed_area_m2':parse_area(a['text']),'association':'annotation_frame' if frames and near else 'nearest_text' if near else 'area_only','source_handles':[a['handle'],*[t['handle'] for t in near]]})
-    for t in names:
-        if t['handle'] not in used and not areas:labels.append({'id':f'L{len(labels)+1}','name':t['text'],'point':t['point'],'printed_area_m2':None,'association':'name_only','source_handles':[t['handle']]})
+    anchors = []
+    names = []
+    for text in d['texts']:
+        area = parse_area(text['text'])
+        if area is None:
+            names.append(text)
+        else:
+            anchors.append((text, area))
+    if not anchors:
+        return [{'id': f'L{i}', 'name': t['text'], 'point': t['point'],
+                 'printed_area_m2': None, 'association': 'name_only',
+                 'source_handles': [t['handle']]} for i, t in enumerate(names, 1)]
+
+    anchor_points = [Point(a['point']) for a, _ in anchors]
+    name_points = [Point(t['point']) for t in names]
+    anchor_index = STRtree(anchor_points)
+    name_index = STRtree(name_points)
+    frames = d['label_boxes']
+    frame_index = STRtree([frame.buffer(.01) for frame in frames])
+
+    # Assign nearby fragments once. Equidistant anchors use drawing order.
+    nearest_names = collections.defaultdict(list)
+    for i, point in enumerate(name_points):
+        matches, distances = anchor_index.query_nearest(point, max_distance=.85, return_distance=True)
+        if len(matches) and distances[0] < .85:
+            nearest_names[min(matches)].append(i)
+
+    used = set()
+    labels = []
+    for i, (anchor, area) in enumerate(anchors):
+        matches = frame_index.query(anchor_points[i], predicate='covered_by')
+        framed = []
+        if len(matches):
+            frame = min(matches, key=lambda j: (frames[j].area, j))
+            framed = sorted(name_index.query(frames[frame].buffer(.02), predicate='covers'))
+        # Frame matches precede nearest-only matches when two baselines coincide.
+        candidates = dict.fromkeys([*framed, *nearest_names[i]])
+        near = [names[j] for j in candidates if names[j]['handle'] not in used]
+        near.sort(key=lambda t: -t['point'][1])
+        used.update(t['handle'] for t in near)
+        association = 'area_only'
+        if near:
+            association = 'annotation_frame' if len(matches) else 'nearest_text'
+        labels.append({
+            'id': f'L{i+1}', 'name': ' '.join(t['text'] for t in near) or f'Espacio {i+1}',
+            'point': anchor['point'], 'printed_area_m2': area, 'association': association,
+            'source_handles': [anchor['handle'], *(t['handle'] for t in near)],
+        })
     return labels
 
 def hits(p,labels):return [l for l in labels if p.covers(Point(l['point']))]
